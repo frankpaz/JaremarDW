@@ -67,7 +67,9 @@ $ErrorActionPreference = 'Stop'
 $NombreDiaria = 'JaremarDW-Manifiestos'
 $NombreReconciliar = 'JaremarDW-Manifiestos-Reconciliar'
 $NombreVigilante = 'JaremarDW-Manifiestos-Vigilante'
-$Prefijos = 'Manifiestos Empresas EmpresaMoneda Almacen Ubicacion Cliente Producto Ruta'
+$Prefijos = 'Manifiestos Empresas EmpresaMoneda Almacen Ubicacion Cliente Ruta'
+# Producto va por dominio: el prefijo tambien tomaba ProductoBascula (dominio Basculas).
+$Dominios = 'Producto'
 $HorasOmitirTrasReconciliar = 6
 
 if ($Desinstalar) {
@@ -125,13 +127,16 @@ $dispReconciliar = @(New-ScheduledTaskTrigger -Weekly -DaysOfWeek $DiaReconcilia
 
 $argDiaria = "`"$scriptRun`" --env-file `"$envRuta`""
 $argReconciliar = "$argDiaria --reconciliar"
-$argVigilante = "`"$scriptMon`" --env-file `"$envRuta`" --procesos $Prefijos --horas-sin-exito $HorasSinExitoVigilante --sin-repetir-horas 12"
+$argVigilante = "`"$scriptMon`" --env-file `"$envRuta`" --procesos $Prefijos --dominios $Dominios --horas-sin-exito $HorasSinExitoVigilante --sin-repetir-horas 12"
 $dispVigilante = @($HorasVigilante | ForEach-Object { New-ScheduledTaskTrigger -Daily -At $_ })
 
 function Nueva-Tarea([string]$nombre, [string]$argumentos, $disparadores, [string]$detalle, [int]$limiteMin, [string]$descripcion) {
     $accion = New-ScheduledTaskAction -Execute $Python -Argument $argumentos -WorkingDirectory $RutaRepo
-    $config = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `
-        -ExecutionTimeLimit (New-TimeSpan -Minutes $limiteMin) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    # Configurada para Windows Server 2016 (Compatibility Win8 = version 1.4, la que pone la interfaz) y sin
+    # condiciones marcadas. Ejecutar a peticion y forzar la detencion quedan activos por defecto.
+    $config = New-ScheduledTaskSettingsSet -Compatibility Win8 -StartWhenAvailable -MultipleInstances IgnoreNew `
+        -ExecutionTimeLimit (New-TimeSpan -Minutes $limiteMin) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -DontStopOnIdleEnd
     if ($Deshabilitada) { $config.Enabled = $false }
 
     if ($PSCmdlet.ShouldProcess($nombre, "Registrar tarea ($detalle)")) {
@@ -139,16 +144,17 @@ function Nueva-Tarea([string]$nombre, [string]$argumentos, $disparadores, [strin
         if ($Usuario) {
             if (-not $Credencial) { throw '-Usuario requiere -Credencial.' }
             $plano = [System.Net.NetworkCredential]::new('', $Credencial).Password
-            Register-ScheduledTask @params -User $Usuario -Password $plano -RunLevel Limited | Out-Null
+            Register-ScheduledTask @params -User $Usuario -Password $plano -RunLevel Highest | Out-Null
         } else {
-            Register-ScheduledTask @params | Out-Null
+            Register-ScheduledTask @params -RunLevel Highest | Out-Null
         }
         Write-Host "Registrada: $nombre  [$detalle]$(if ($Deshabilitada) { '  (deshabilitada)' })"
     }
 }
 
-# Limite de 2 h: coincide con el vencimiento del bloqueo logs\run_manifiestos.lock.
-Nueva-Tarea $NombreDiaria $argDiaria $dispDiaria ($detalleDiaria -join ', ') 120 `
+# La diaria tarda ~6 min: limite de 30 min. La reconciliacion (~30 min de extract) conserva 2 h, el
+# vencimiento del bloqueo logs\run_manifiestos.lock.
+Nueva-Tarea $NombreDiaria $argDiaria $dispDiaria ($detalleDiaria -join ', ') 30 `
     'JaremarDW: dimensiones de manifiestos + factManifiestos (ultimos 30 dias) y monitor (db\scheduler\run_manifiestos.py).'
 Nueva-Tarea $NombreReconciliar $argReconciliar $dispReconciliar "$DiaReconciliar $HoraReconciliar" 120 `
     'JaremarDW: reconciliacion semanal de manifiestos, todo desde 2026 (db\scheduler\run_manifiestos.py --reconciliar).'

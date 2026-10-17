@@ -74,8 +74,11 @@ if (-not [datetime]::TryParseExact($Hora, 'HH:mm', $null, 'None', [ref]$tmp)) { 
 
 $accion = New-ScheduledTaskAction -Execute $Python -Argument "`"$script`" --env-file `"$envRuta`"" -WorkingDirectory $RutaRepo
 $disparador = New-ScheduledTaskTrigger -Daily -At $Hora
-$config = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `
-    -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+# Configurada para Windows Server 2016 (Compatibility Win8 = version 1.4, la que pone la interfaz) y sin
+# condiciones marcadas. Ejecutar a peticion y forzar la detencion quedan activos por defecto.
+$config = New-ScheduledTaskSettingsSet -Compatibility Win8 -StartWhenAvailable -MultipleInstances IgnoreNew `
+    -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -DontStopOnIdleEnd
 if ($Deshabilitada) { $config.Enabled = $false }
 
 if ($PSCmdlet.ShouldProcess($Nombre, "Registrar tarea (diaria $Hora)")) {
@@ -84,9 +87,9 @@ if ($PSCmdlet.ShouldProcess($Nombre, "Registrar tarea (diaria $Hora)")) {
     if ($Usuario) {
         if (-not $Credencial) { throw '-Usuario requiere -Credencial.' }
         $plano = [System.Net.NetworkCredential]::new('', $Credencial).Password
-        Register-ScheduledTask @params -User $Usuario -Password $plano -RunLevel Limited | Out-Null
+        Register-ScheduledTask @params -User $Usuario -Password $plano -RunLevel Highest | Out-Null
     } else {
-        Register-ScheduledTask @params | Out-Null
+        Register-ScheduledTask @params -RunLevel Highest | Out-Null
     }
     Write-Host "Registrada: $Nombre  [diaria $Hora]$(if ($Deshabilitada) { '  (deshabilitada)' })"
 }

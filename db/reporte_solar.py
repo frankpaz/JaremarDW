@@ -8,10 +8,12 @@ Reporte por correo del dominio Solar. Lo envia db/scheduler/run_solar.py al fina
 Contenido: estado de la corrida (pasos con error y las ultimas lineas de su salida, errores registrados en
 dbo.EtlRunLog), inversores sin produccion (dw.usp_SolarInversoresSinProduccion: 2 o mas dias seguidos sin
 dato o en 0 kWh, hasta ayer) y las demas alertas del monitor acotadas a Solar. Sale por los canales ALERT_*
-del .env (ver monitor_etl.py): el correo lleva HTML y texto; el webhook, el texto.
+del .env (ver monitor_etl.py): el correo lleva HTML, texto y el mismo reporte en un PDF de auditoria adjunto
+(db/reporte_pdf.py); el webhook, el texto.
 
 Uso manual (pruebas):
     python db/reporte_solar.py --env-file .env.prod --vista-previa logs/reporte_solar.html   # escribe el HTML, no envia
+    python db/reporte_solar.py --env-file .env.prod --pdf logs/reporte_solar.pdf             # escribe el PDF, no envia
     python db/reporte_solar.py --env-file .env.prod --enviar                                  # envia el reporte diario ahora
 """
 import argparse
@@ -23,6 +25,7 @@ from pathlib import Path
 
 from migrate import ROOT, build_connection, load_env
 from monitor_etl import canales_configurados, notificar, obtener_alertas
+from reporte_pdf import DocumentoPdf, Mono, adjunto_seguro, codigo_documento
 
 ESTADO_DEFECTO = ROOT / "logs" / "reporte_solar_estado.json"
 HORA_REPORTE_DEFECTO = 7
@@ -202,6 +205,78 @@ def armar_html(resultados: list, datos: dict, env: dict, ahora: datetime.datetim
     return ("<html><body style='font-family:Segoe UI,Arial,sans-serif;color:#222'>" + "\n".join(partes) + "</body></html>")
 
 
+def armar_pdf(resultados: list, datos: dict, env: dict, ahora: datetime.datetime, ruta_log: str = None,
+              prefijos: list = None) -> bytes:
+    fallidos = [r for r in resultados if r["estado"] == "FALLO"]
+    otros = [("Registro de la corrida", str(ruta_log))] if ruta_log else []
+    doc = DocumentoPdf("Dominio Solar", codigo_documento("SOL", ahora), env, ahora, "db/reporte_solar.py",
+                       periodo=f"inversores: ultimos {DIAS_VENTANA} dias hasta ayer",
+                       alcance="procesos " + ", ".join(f"{p}*" for p in (prefijos or [])) if prefijos else "dominio Solar",
+                       otros=otros)
+    n_inv = len(datos["inversores"])
+    if fallidos:
+        doc.estado(f"Corrida con errores: {len(fallidos)} paso(s) fallaron", "error",
+                   f"{n_inv} inversor(es) sin produccion; {len(datos['alertas'])} otra(s) alerta(s).")
+    elif datos["problema"]:
+        doc.estado("No se pudo consultar la base", "error", datos["problema"])
+    else:
+        doc.estado(f"{n_inv} inversor(es) sin produccion" if n_inv else "Sin novedades", "advertencia" if n_inv else "ok",
+                   f"{len(datos['alertas'])} otra(s) alerta(s)." if datos["alertas"] else None)
+
+    if resultados:
+        ok = sum(1 for r in resultados if r["estado"] == "OK")
+        doc.seccion(f"Corrida: {ok} de {len(resultados)} pasos OK")
+        por_grupo = {}
+        for r in resultados:
+            por_grupo.setdefault(r["grupo"], []).append(r)
+        filas = []
+        for grupo, pasos in por_grupo.items():
+            malos = [p["paso"] for p in pasos if p["estado"] == "FALLO"]
+            omitidos = sum(1 for p in pasos if p["estado"] == "OMITIDO")
+            filas.append((grupo, "FALLO" if malos else "OK", f"{sum(1 for p in pasos if p['estado'] == 'OK')}/{len(pasos)}",
+                          ", ".join(malos) or "-", omitidos or "-"))
+        doc.tabla(["Grupo", "Estado", "Pasos OK", "Fallo en", "Omitidos"], filas, {2, 4}, [40, 22, 22, None, 22],
+                  columna_estado=1)
+    if fallidos:
+        doc.seccion("Detalle de los pasos con error")
+        doc.tabla(["Grupo", "Paso", "Codigo", "Ultimas lineas de la salida"],
+                  [(r["grupo"], r["paso"], r["rc"],
+                    Mono("\n".join(r.get("salida", "").strip().splitlines()[-LINEAS_SALIDA:]))) for r in fallidos],
+                  {2}, [30, 50, 16, None])
+    if datos["errores"]:
+        doc.seccion("Errores registrados en la base (dbo.EtlRunLog)")
+        doc.tabla(["Proceso", "Hora", "Tarea", "Mensaje"],
+                  [(p, f"{i:%d/%m %H:%M:%S}", t or "-", m or "") for p, i, t, m in datos["errores"]], anchos=[50, 26, 40, None])
+
+    doc.seccion(f"Inversores sin produccion ({n_inv})")
+    filas = [(pl, inv, prov, fecha(up), "-" if seg is None else seg, "-" if ven is None else ven, situacion(up, ud))
+             for pl, inv, prov, up, ud, seg, ven in datos["inversores"]]
+    doc.tabla(["Planta", "Inversor", "Proveedor", "Ultima produccion", "Dias seguidos sin produccion",
+               f"Dias sin produccion (ultimos {DIAS_VENTANA})", "Situacion"], filas, {4, 5},
+              [34, 40, 22, 24, 26, 30, None],
+              vacia=None if datos["problema"] else "Todos los inversores del informe produjeron ayer o anteayer.")
+    doc.nota(f"Sin produccion = dia sin dato o con 0 kWh, contado desde el primer dato del inversor y hasta ayer. "
+             f"Se listan los que llevan {DIAS_SEGUIDOS} o mas dias seguidos. Huawei solo trae el total diario.")
+    doc.seccion(f"Otras alertas ({len(datos['alertas'])})")
+    doc.tabla(["Severidad", "Tipo", "Proceso", "Detalle"], [(s, t, p, d) for s, t, p, _, _, d in datos["alertas"]],
+              anchos=[20, 34, 50, None], columna_estado=0, vacia="Sin otras alertas.")
+    return doc.bytes()
+
+
+def adjunto_pdf(resultados: list, datos: dict, env: dict, ahora: datetime.datetime, ruta_log: str = None,
+                prefijos: list = None, log=print):
+    return adjunto_seguro(lambda: armar_pdf(resultados, datos, env, ahora, ruta_log, prefijos),
+                          f"{codigo_documento('SOL', ahora)}.pdf", log)
+
+
+def con_motivo(texto: str, cuerpo_html: str, motivo: str) -> tuple:
+    """Agrega al correo el motivo por el que no va el PDF."""
+    if not motivo:
+        return texto, cuerpo_html
+    return (f"{texto}\n\n{motivo}",
+            cuerpo_html.replace("</body>", f"<p style='color:#b00020'>{html.escape(motivo)}</p></body>"))
+
+
 # --- Cuando enviar ---------------------------------------------------------------
 
 def leer_estado(ruta: Path) -> dict:
@@ -237,8 +312,10 @@ def reportar_corrida(env: dict, resultados: list, inicio: datetime.datetime, pre
         log("Reporte Solar: no hay canal configurado (ALERT_EMAIL_TO + ALERT_SMTP_HOST + ALERT_EMAIL_FROM); no se envia.")
         return False
     datos = consultar(env, prefijos, inicio, horas_sin_exito)
-    fallos = notificar(env, asunto(resultados, datos), armar_texto(resultados, datos, env, ahora, ruta_log),
-                       armar_html(resultados, datos, env, ahora, ruta_log))
+    adjuntos, motivo = adjunto_pdf(resultados, datos, env, ahora, ruta_log, prefijos, log)
+    texto, cuerpo_html = con_motivo(armar_texto(resultados, datos, env, ahora, ruta_log),
+                                    armar_html(resultados, datos, env, ahora, ruta_log), motivo)
+    fallos = notificar(env, asunto(resultados, datos), texto, cuerpo_html, adjuntos)
     if fallos:
         log(f"Reporte Solar: fallo el envio por {fallos} canal(es).")
         return False
@@ -254,10 +331,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Reporte por correo del dominio Solar (pruebas; lo envia run_solar.py).")
     parser.add_argument("--env-file", default=str(ROOT / ".env"))
     parser.add_argument("--vista-previa", metavar="ARCHIVO", help="Escribe el HTML en ARCHIVO y no envia nada.")
+    parser.add_argument("--pdf", metavar="ARCHIVO", help="Escribe el PDF en ARCHIVO y no envia nada.")
     parser.add_argument("--enviar", action="store_true", help="Envia ahora el reporte diario (no marca el diario como enviado).")
     args = parser.parse_args()
-    if not (args.vista_previa or args.enviar):
-        parser.error("indica --vista-previa ARCHIVO o --enviar")
+    if not (args.vista_previa or args.pdf or args.enviar):
+        parser.error("indica --vista-previa ARCHIVO, --pdf ARCHIVO o --enviar")
 
     sys.path.insert(0, str(ROOT / "db" / "scheduler"))
     from run_solar import HORAS_SIN_EXITO, PREFIJOS_MONITOR  # noqa: E402
@@ -268,11 +346,17 @@ def main() -> int:
     if datos["problema"]:
         print(f"No se pudo consultar la base: {datos['problema']}", file=sys.stderr)
     print(armar_texto([], datos, env, ahora))
-    if args.vista_previa:
-        Path(args.vista_previa).write_text(armar_html([], datos, env, ahora), encoding="utf-8")
-        print(f"\nVista previa: {args.vista_previa}")
+    if args.vista_previa or args.pdf:
+        if args.vista_previa:
+            Path(args.vista_previa).write_text(armar_html([], datos, env, ahora), encoding="utf-8")
+            print(f"\nVista previa: {args.vista_previa}")
+        if args.pdf:
+            Path(args.pdf).write_bytes(armar_pdf([], datos, env, ahora, prefijos=PREFIJOS_MONITOR))
+            print(f"PDF: {args.pdf}")
         return 0
-    return 1 if notificar(env, asunto([], datos), armar_texto([], datos, env, ahora), armar_html([], datos, env, ahora)) else 0
+    adjuntos, motivo = adjunto_pdf([], datos, env, ahora, prefijos=PREFIJOS_MONITOR)
+    texto, cuerpo_html = con_motivo(armar_texto([], datos, env, ahora), armar_html([], datos, env, ahora), motivo)
+    return 1 if notificar(env, asunto([], datos), texto, cuerpo_html, adjuntos) else 0
 
 
 if __name__ == "__main__":

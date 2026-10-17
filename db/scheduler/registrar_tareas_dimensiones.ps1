@@ -109,8 +109,11 @@ $argVigilante = "`"$scriptMon`" --env-file `"$envRuta`" --procesos $Prefijos --h
 
 function Nueva-Tarea([string]$nombre, [string]$argumentos, $disparadores, [string]$detalle, [int]$limiteMin, [string]$descripcion) {
     $accion = New-ScheduledTaskAction -Execute $Python -Argument $argumentos -WorkingDirectory $RutaRepo
-    $config = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `
-        -ExecutionTimeLimit (New-TimeSpan -Minutes $limiteMin) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    # Configurada para Windows Server 2016 (Compatibility Win8 = version 1.4, la que pone la interfaz) y sin
+    # condiciones marcadas. Ejecutar a peticion y forzar la detencion quedan activos por defecto.
+    $config = New-ScheduledTaskSettingsSet -Compatibility Win8 -StartWhenAvailable -MultipleInstances IgnoreNew `
+        -ExecutionTimeLimit (New-TimeSpan -Minutes $limiteMin) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -DontStopOnIdleEnd
     if ($Deshabilitada) { $config.Enabled = $false }
 
     if ($PSCmdlet.ShouldProcess($nombre, "Registrar tarea ($detalle)")) {
@@ -118,16 +121,16 @@ function Nueva-Tarea([string]$nombre, [string]$argumentos, $disparadores, [strin
         if ($Usuario) {
             if (-not $Credencial) { throw '-Usuario requiere -Credencial.' }
             $plano = [System.Net.NetworkCredential]::new('', $Credencial).Password
-            Register-ScheduledTask @params -User $Usuario -Password $plano -RunLevel Limited | Out-Null
+            Register-ScheduledTask @params -User $Usuario -Password $plano -RunLevel Highest | Out-Null
         } else {
-            Register-ScheduledTask @params | Out-Null
+            Register-ScheduledTask @params -RunLevel Highest | Out-Null
         }
         Write-Host "Registrada: $nombre  [$detalle]$(if ($Deshabilitada) { '  (deshabilitada)' })"
     }
 }
 
-# Limite de 2 h: coincide con el vencimiento del bloqueo logs\run_dimensiones.lock.
-Nueva-Tarea $NombreDiaria $argDiaria $dispDiaria ($Horas -join ', ') 120 `
+# Tarda ~5 min: limite de 30 min (el bloqueo logs\run_dimensiones.lock vence a las 2 h).
+Nueva-Tarea $NombreDiaria $argDiaria $dispDiaria ($Horas -join ', ') 30 `
     'JaremarDW: dimensiones AS400 (extract, silver y gold de cada una) y monitor (db\scheduler\run_dimensiones.py).'
 Nueva-Tarea $NombreVigilante $argVigilante $dispVigilante ($HorasVigilante -join ', ') 15 `
     "JaremarDW: vigilante de dimensiones AS400; avisa si no hay corridas exitosas en $HorasSinExitoVigilante h."

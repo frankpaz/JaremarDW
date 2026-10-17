@@ -110,8 +110,11 @@ $argVigilante = "`"$scriptMon`" --env-file `"$envRuta`" --procesos $Prefijos --h
 
 function Nueva-Tarea([string]$nombre, [string]$argumentos, $disparadores, [string]$detalle, [int]$limiteMin, [string]$descripcion) {
     $accion = New-ScheduledTaskAction -Execute $Python -Argument $argumentos -WorkingDirectory $RutaRepo
-    $config = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `
-        -ExecutionTimeLimit (New-TimeSpan -Minutes $limiteMin) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    # Configurada para Windows Server 2016 (Compatibility Win8 = version 1.4, la que pone la interfaz) y sin
+    # condiciones marcadas. Ejecutar a peticion y forzar la detencion quedan activos por defecto.
+    $config = New-ScheduledTaskSettingsSet -Compatibility Win8 -StartWhenAvailable -MultipleInstances IgnoreNew `
+        -ExecutionTimeLimit (New-TimeSpan -Minutes $limiteMin) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -DontStopOnIdleEnd
     if ($Deshabilitada) { $config.Enabled = $false }
 
     if ($PSCmdlet.ShouldProcess($nombre, "Registrar tarea ($detalle)")) {
@@ -119,16 +122,17 @@ function Nueva-Tarea([string]$nombre, [string]$argumentos, $disparadores, [strin
         if ($Usuario) {
             if (-not $Credencial) { throw '-Usuario requiere -Credencial.' }
             $plano = [System.Net.NetworkCredential]::new('', $Credencial).Password
-            Register-ScheduledTask @params -User $Usuario -Password $plano -RunLevel Limited | Out-Null
+            Register-ScheduledTask @params -User $Usuario -Password $plano -RunLevel Highest | Out-Null
         } else {
-            Register-ScheduledTask @params | Out-Null
+            Register-ScheduledTask @params -RunLevel Highest | Out-Null
         }
         Write-Host "Registrada: $nombre  [$detalle]$(if ($Deshabilitada) { '  (deshabilitada)' })"
     }
 }
 
-# Limite de 2 h: coincide con el vencimiento del bloqueo logs\run_envios.lock.
-Nueva-Tarea $NombreDiaria $argDiaria $dispDiaria ($Horas -join ', ') 120 `
+# La diaria tarda ~1 min: limite de 30 min. La reconciliacion conserva 2 h, el
+# vencimiento del bloqueo logs\run_envios.lock.
+Nueva-Tarea $NombreDiaria $argDiaria $dispDiaria ($Horas -join ', ') 30 `
     'JaremarDW: dimVehiculo + envios (dias recientes, por huella) y monitor (db\scheduler\run_envios.py).'
 Nueva-Tarea $NombreReconciliar $argReconciliar $dispReconciliar "diaria $HoraReconciliar" 120 `
     'JaremarDW: dimVehiculo + envios comparando todos los dias contra el AS400 (run_envios.py --reconciliar).'

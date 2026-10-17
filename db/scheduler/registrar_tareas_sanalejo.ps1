@@ -130,8 +130,11 @@ $dispVigilante = @($HorasVigilante | ForEach-Object { New-ScheduledTaskTrigger -
 
 function Nueva-Tarea([string]$nombre, [string]$argumentos, $disparadores, [string]$detalle, [int]$limiteMin, [string]$descripcion) {
     $accion = New-ScheduledTaskAction -Execute $Python -Argument $argumentos -WorkingDirectory $RutaRepo
-    $config = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `
-        -ExecutionTimeLimit (New-TimeSpan -Minutes $limiteMin) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    # Configurada para Windows Server 2016 (Compatibility Win8 = version 1.4, la que pone la interfaz) y sin
+    # condiciones marcadas. Ejecutar a peticion y forzar la detencion quedan activos por defecto.
+    $config = New-ScheduledTaskSettingsSet -Compatibility Win8 -StartWhenAvailable -MultipleInstances IgnoreNew `
+        -ExecutionTimeLimit (New-TimeSpan -Minutes $limiteMin) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -DontStopOnIdleEnd
     if ($Deshabilitada) { $config.Enabled = $false }
 
     if ($PSCmdlet.ShouldProcess($nombre, "Registrar tarea ($detalle)")) {
@@ -139,16 +142,17 @@ function Nueva-Tarea([string]$nombre, [string]$argumentos, $disparadores, [strin
         if ($Usuario) {
             if (-not $Credencial) { throw '-Usuario requiere -Credencial.' }
             $plano = [System.Net.NetworkCredential]::new('', $Credencial).Password
-            Register-ScheduledTask @params -User $Usuario -Password $plano -RunLevel Limited | Out-Null
+            Register-ScheduledTask @params -User $Usuario -Password $plano -RunLevel Highest | Out-Null
         } else {
-            Register-ScheduledTask @params | Out-Null
+            Register-ScheduledTask @params -RunLevel Highest | Out-Null
         }
         Write-Host "Registrada: $nombre  [$detalle]$(if ($Deshabilitada) { '  (deshabilitada)' })"
     }
 }
 
-# Limite de 2 h: coincide con el vencimiento del bloqueo logs\run_sanalejo.lock.
-Nueva-Tarea $NombreDiaria $argDiaria $dispDiaria ($detalleDiaria -join ', ') 120 `
+# La diaria tarda ~2 min: limite de 30 min. La reconciliacion conserva 2 h, el
+# vencimiento del bloqueo logs\run_sanalejo.lock.
+Nueva-Tarea $NombreDiaria $argDiaria $dispDiaria ($detalleDiaria -join ', ') 30 `
     'JaremarDW: dominio SanAlejo (catalogos + fruta, despachos e ingresos) y monitor (db\scheduler\run_sanalejo.py).'
 Nueva-Tarea $NombreReconciliar $argReconciliar $dispReconciliar "$DiaReconciliar $HoraReconciliar" 120 `
     'JaremarDW: reconciliacion semanal de SanAlejo, todo desde 2025 (db\scheduler\run_sanalejo.py --reconciliar).'

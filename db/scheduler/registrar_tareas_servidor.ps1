@@ -10,8 +10,8 @@
     - pyodbc visible para cualquier cuenta (python -s: sin el site-packages del usuario).
     - Drivers ODBC de SQL Server (JAREMAR_ODBC_DRIVER) y, si hay dominios AS400, de IBM i (AS400_DRIVER).
     - El archivo .env y la contrasena de la cuenta (contra el dominio, si se puede).
-  Luego da a la cuenta permiso de modificacion en el repo y de lectura en el .env (con -RunLevel Limited
-  no le sirve ser administradora), y llama a registrar_tareas_<dominio>.ps1 de cada dominio SIEMPRE con
+  Luego da a la cuenta permiso de modificacion en el repo y de lectura en el .env (asi no depende
+  de que sea administradora), y llama a registrar_tareas_<dominio>.ps1 de cada dominio SIEMPRE con
   -Usuario/-Credencial: las tareas corren sin sesion abierta y sin ventana (LogonType Password).
   Al final lista las tareas con su cuenta y tipo de inicio.
 
@@ -103,6 +103,17 @@ if ($errores.Count -eq 0) {
         $rutaPyodbc, $drivers = @($salida)[0], (@($salida)[1] -split '\|')
         if ($rutaPyodbc -like "$env:SystemDrive\Users\*") { Falla "pyodbc esta en un perfil de usuario ($rutaPyodbc): reinstalalo con -s como administrador." }
         else { Ok "pyodbc: $rutaPyodbc" }
+
+        # reportlab: PDF de auditoria de los correos. Sin el, los correos salen sin adjunto (no impide registrar).
+        $ErrorActionPreference = 'Continue'
+        $rutaReportlab = @(& $Python -s -c "import reportlab; print(reportlab.__file__)" 2>$null)
+        $rcReportlab = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        if ($rcReportlab -ne 0) {
+            Write-Warning "reportlab no esta instalado para todos: los correos saldran sin el PDF. En PowerShell de administrador: & `"$Python`" -s -m pip install reportlab"
+        } elseif (@($rutaReportlab)[0] -like "$env:SystemDrive\Users\*") {
+            Write-Warning "reportlab esta en un perfil de usuario ($(@($rutaReportlab)[0])): reinstalalo con -s como administrador."
+        } else { Ok "reportlab: $(@($rutaReportlab)[0])" }
 
         $necesarios = @(@{ Var = 'JAREMAR_ODBC_DRIVER'; Para = 'SQL Server' })
         if ($Dominios | Where-Object { $_ -notin 'solar', 'resumen' }) { $necesarios += @{ Var = 'AS400_DRIVER'; Para = 'AS400' } }

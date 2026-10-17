@@ -89,8 +89,11 @@ $argVigilante = "`"$scriptMon`" --env-file `"$envRuta`" --procesos $Prefijos --h
 function Nueva-Tarea([string]$nombre, [string]$argumentos, [string[]]$horas, [int]$limiteMin, [string]$descripcion) {
     $accion = New-ScheduledTaskAction -Execute $Python -Argument $argumentos -WorkingDirectory $RutaRepo
     $disparadores = @($horas | ForEach-Object { New-ScheduledTaskTrigger -Daily -At $_ })
-    $config = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `
-        -ExecutionTimeLimit (New-TimeSpan -Minutes $limiteMin) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    # Configurada para Windows Server 2016 (Compatibility Win8 = version 1.4, la que pone la interfaz) y sin
+    # condiciones marcadas. Ejecutar a peticion y forzar la detencion quedan activos por defecto.
+    $config = New-ScheduledTaskSettingsSet -Compatibility Win8 -StartWhenAvailable -MultipleInstances IgnoreNew `
+        -ExecutionTimeLimit (New-TimeSpan -Minutes $limiteMin) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -DontStopOnIdleEnd
     if ($Deshabilitada) { $config.Enabled = $false }
 
     if ($PSCmdlet.ShouldProcess($nombre, "Registrar tarea ($($horas -join ', '))")) {
@@ -98,15 +101,16 @@ function Nueva-Tarea([string]$nombre, [string]$argumentos, [string[]]$horas, [in
         if ($Usuario) {
             if (-not $Credencial) { throw '-Usuario requiere -Credencial.' }
             $plano = [System.Net.NetworkCredential]::new('', $Credencial).Password
-            Register-ScheduledTask @params -User $Usuario -Password $plano -RunLevel Limited | Out-Null
+            Register-ScheduledTask @params -User $Usuario -Password $plano -RunLevel Highest | Out-Null
         } else {
-            Register-ScheduledTask @params | Out-Null
+            Register-ScheduledTask @params -RunLevel Highest | Out-Null
         }
         Write-Host "Registrada: $nombre  [$($horas -join ', ')]$(if ($Deshabilitada) { '  (deshabilitada)' })"
     }
 }
 
-Nueva-Tarea $NombrePrincipal $argPrincipal $Horas 60 'JaremarDW: silver+gold del dominio Solar y monitor de alertas (db\scheduler\run_solar.py).'
+# Tarda 1-2 min: limite de 15 min (el bloqueo logs\run_solar.lock vence a las 2 h).
+Nueva-Tarea $NombrePrincipal $argPrincipal $Horas 15 'JaremarDW: silver+gold del dominio Solar y monitor de alertas (db\scheduler\run_solar.py).'
 Nueva-Tarea $NombreVigilante $argVigilante $HorasVigilante 15 'JaremarDW: vigilante del dominio Solar; avisa si no hay corridas exitosas en 16 h.'
 
 Write-Host "`nPython : $Python`nRepo   : $RutaRepo`nEntorno: $envRuta"

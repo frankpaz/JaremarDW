@@ -23,6 +23,12 @@ Uso:
     # Comprobar que el canal de notificacion esta bien configurado (envia un mensaje de prueba y sale):
     python db/monitor_etl.py --env-file .env.prod --probar-notificacion
 
+    # Escribir el PDF que acompanaria al correo, sin enviar nada:
+    python db/monitor_etl.py --env-file .env.prod --horas-sin-exito 26 --pdf logs/alertas.pdf
+
+El correo lleva el texto del reporte y, adjunto, un PDF de auditoria (db/reporte_pdf.py, requiere reportlab);
+si el PDF no se puede generar, sale sin adjunto y el texto lo dice.
+
 Canales (todos opcionales; sin ninguno solo imprime):
     ALERT_WEBHOOK_URL    POST JSON {"text": "..."} (compatible con webhooks entrantes de Teams/Slack)
     ALERT_EMAIL_TO       destinatarios separados por coma (requiere ALERT_SMTP_HOST y ALERT_EMAIL_FROM)
@@ -40,6 +46,7 @@ from email.message import EmailMessage
 from pathlib import Path
 
 from migrate import ROOT, build_connection, load_env
+from reporte_pdf import DocumentoPdf, adjunto_seguro, codigo_documento
 
 ESTADO_DEFECTO = ROOT / "logs" / "monitor_estado.json"
 
@@ -88,6 +95,57 @@ def armar_reporte(alertas: list, env: dict, procesos: list = None, dominios: lis
     return "\n".join(lineas)
 
 
+# Que significa cada tipo de alerta y que revisar (para el PDF).
+TIPOS_ALERTA = {
+    "ERROR": "Corrida terminada en error sin una corrida exitosa posterior. Revisar el mensaje y el log de la tarea.",
+    "COLGADA": "Corrida EN PROCESO hace mas de --horas-en-proceso. Revisar si el proceso sigue vivo en el servidor.",
+    "SIN_EXITO": "El proceso no tiene una corrida exitosa en el plazo indicado: su tarea no corrio, fallo o se bloqueo.",
+    "RECHAZOS": "Filas rechazadas al cargar stg (dbo.EtlErrorLog). Revisar la llave y el mensaje de cada rechazo.",
+    "DESCUADRE": "Las filas leidas no cuadran con las cargadas en la corrida.",
+    "ORIGEN_SIN_PLANTA": "Estacion o agrupador de un portal que no esta en el catalogo de plantas solares.",
+    "INVERSOR_SIN_DATOS": "Inversor sin produccion (sin dato o 0 kWh) en los ultimos dias.",
+    "INVERSOR_SIN_CAPACIDAD": "Inversor sin capacidad en el portal ni en dw.dimDeviceCapacity.",
+    "SERIE_REPETIDA": "El mismo numero de serie aparece en mas de un equipo.",
+    "PLAN_SIN_INVERSOR": "Plan de generacion de un inversor que no cruza con los equipos de los portales.",
+}
+
+
+def alcance_texto(procesos: list = None, dominios: list = None) -> str:
+    filtro = [f"dominio {d}" for d in (dominios or [])] + [f"procesos {p}*" for p in (procesos or [])]
+    return ", ".join(filtro) if filtro else "todos los procesos"
+
+
+def armar_pdf(alertas: list, env: dict, args, ahora: datetime.datetime) -> bytes:
+    criticas = [a for a in alertas if a[0] == "CRITICA"]
+    umbrales = [f"errores y rechazos de las ultimas {args.horas_ventana} h",
+                f"colgada a las {args.horas_en_proceso} h"]
+    if args.horas_sin_exito:
+        umbrales.append(f"sin exito en {args.horas_sin_exito} h")
+    if args.alertas_solar:
+        umbrales.append(f"datos Solar ({args.dias_sin_datos} dias sin produccion)")
+    doc = DocumentoPdf("Alertas del monitor", codigo_documento("ALR", ahora), env, ahora, "db/monitor_etl.py",
+                       alcance=alcance_texto(args.procesos, args.dominios), otros=[("Criterios", ", ".join(umbrales))])
+    if criticas:
+        doc.estado(f"{len(criticas)} alerta(s) critica(s)", "error",
+                   f"{len(alertas) - len(criticas)} advertencia(s) adicionales." if len(alertas) > len(criticas) else None)
+    elif alertas:
+        doc.estado(f"{len(alertas)} advertencia(s), sin alertas criticas", "advertencia")
+    else:
+        doc.estado("Sin alertas", "ok")
+    doc.seccion(f"Alertas ({len(alertas)})")
+    filas = [(s, t, p, "-" if r is None else r, "-" if f is None else f"{f:%d/%m/%Y %H:%M}", d)
+             for s, t, p, r, f, d in alertas]
+    doc.tabla(["Severidad", "Tipo", "Proceso", "Run", "Fecha", "Detalle"], filas, {3},
+              [20, 30, 45, 14, 24, None], columna_estado=0, vacia="No hay alertas vigentes para este alcance.")
+    doc.nota("Fecha: inicio de la corrida con la alerta; en SIN_EXITO, el ultimo exito del proceso.")
+    tipos = sorted({a[1] for a in alertas})
+    if tipos:
+        doc.seccion("Tipos de alerta presentes")
+        doc.tabla(["Tipo", "Que significa y que revisar"],
+                  [(t, TIPOS_ALERTA.get(t, "-")) for t in tipos], anchos=[40, None])
+    return doc.bytes()
+
+
 def notificar_webhook(url: str, reporte: str) -> None:
     req = urllib.request.Request(
         url, data=json.dumps({"text": reporte}).encode("utf-8"),
@@ -96,7 +154,7 @@ def notificar_webhook(url: str, reporte: str) -> None:
     urllib.request.urlopen(req, timeout=15).read()
 
 
-def notificar_correo(env: dict, asunto: str, reporte: str, html: str = None) -> None:
+def notificar_correo(env: dict, asunto: str, reporte: str, html: str = None, adjuntos: list = None) -> None:
     msg = EmailMessage()
     msg["Subject"] = asunto
     msg["From"] = env["ALERT_EMAIL_FROM"]
@@ -104,6 +162,8 @@ def notificar_correo(env: dict, asunto: str, reporte: str, html: str = None) -> 
     msg.set_content(reporte)
     if html:
         msg.add_alternative(html, subtype="html")
+    for nombre, datos in adjuntos or []:
+        msg.add_attachment(datos, maintype="application", subtype="pdf", filename=nombre)
     with smtplib.SMTP(env["ALERT_SMTP_HOST"], int(env.get("ALERT_SMTP_PORT", "587")), timeout=20) as smtp:
         if env.get("ALERT_SMTP_TLS", "1") != "0":
             smtp.starttls()
@@ -119,9 +179,9 @@ def canales_configurados(env: dict) -> dict:
     }
 
 
-def notificar(env: dict, asunto: str, reporte: str, html: str = None) -> int:
-    """Envia por los canales configurados (el webhook recibe el texto; el correo, ademas, el HTML si hay).
-    Devuelve cuantos canales fallaron."""
+def notificar(env: dict, asunto: str, reporte: str, html: str = None, adjuntos: list = None) -> int:
+    """Envia por los canales configurados (el webhook recibe el texto; el correo, ademas, el HTML y los
+    adjuntos [(nombre, bytes del PDF)] si hay). Devuelve cuantos canales fallaron."""
     fallos = 0
     canales = canales_configurados(env)
     if canales["webhook"]:
@@ -133,7 +193,7 @@ def notificar(env: dict, asunto: str, reporte: str, html: str = None) -> int:
             print(f"No se pudo notificar por webhook: {exc}", file=sys.stderr)
     if canales["correo"]:
         try:
-            notificar_correo(env, asunto, reporte, html)
+            notificar_correo(env, asunto, reporte, html, adjuntos)
             print("Notificado por correo.")
         except Exception as exc:
             fallos += 1
@@ -211,6 +271,8 @@ def main() -> int:
                         help="Solo imprime el reporte y devuelve el codigo de salida; no notifica (run_solar.py envia su propio reporte).")
     parser.add_argument("--probar-notificacion", action="store_true",
                         help="Envia un mensaje de prueba por los canales configurados y sale.")
+    parser.add_argument("--pdf", metavar="ARCHIVO",
+                        help="Escribe en ARCHIVO el PDF de auditoria (aunque no haya alertas) y no notifica.")
     args = parser.parse_args()
 
     env = load_env(Path(args.env_file))
@@ -226,6 +288,13 @@ def main() -> int:
         return 1 if notificar(env, "[ETL JAREMAR] Prueba de notificacion", prueba) else 0
 
     alertas = obtener_alertas(env, args)
+    ahora = datetime.datetime.now()
+
+    if args.pdf:
+        Path(args.pdf).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.pdf).write_bytes(armar_pdf(alertas, env, args, ahora))
+        print(f"{len(alertas)} alerta(s). PDF: {args.pdf}")
+        return 1 if any(a[0] == "CRITICA" for a in alertas) else 0
 
     if not alertas:
         print("Sin alertas.")
@@ -242,7 +311,9 @@ def main() -> int:
     if args.sin_notificar:
         pass
     elif debe_notificar(args, alertas):
-        notificar(env, asunto, reporte)
+        adjuntos, motivo = adjunto_seguro(lambda: armar_pdf(alertas, env, args, ahora),
+                                          f"{codigo_documento('ALR', ahora)}.pdf")
+        notificar(env, asunto, reporte + (f"\n\n{motivo}" if motivo else ""), adjuntos=adjuntos)
     else:
         print(f"Mismas alertas ya notificadas hace menos de {args.sin_repetir_horas} h; no se reenvia.")
 

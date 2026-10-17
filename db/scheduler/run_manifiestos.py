@@ -32,12 +32,15 @@ TIMEOUT_PASO_RECONCILIAR = 3600
 
 DIMENSIONES = ["empresas", "almacen", "ubicacion", "cliente", "producto", "ruta"]
 
-# Prefijos de sus procesos en dbo.EtlProcess (para acotar el monitor).
-PREFIJOS_MONITOR = ["Manifiestos", "Empresas", "EmpresaMoneda", "Almacen", "Ubicacion", "Cliente", "Producto", "Ruta"]
+# Prefijos de sus procesos en dbo.EtlProcess (para acotar el monitor). "Producto" va por dominio y no por
+# prefijo: el prefijo tambien tomaba ProductoBascula (dominio Basculas) y daba falsas alertas SIN_EXITO.
+PREFIJOS_MONITOR = ["Manifiestos", "Empresas", "EmpresaMoneda", "Almacen", "Ubicacion", "Cliente", "Ruta"]
+DOMINIOS_MONITOR = ["Producto"]
 
 
 if __name__ == "__main__":
     raise SystemExit(hecho_programado.main(
         "manifiestos", "manifiestos", DIMENSIONES, PREFIJOS_MONITOR, TIMEOUT_PASO_DEFECTO, TIMEOUT_PASO_RECONCILIAR,
         "Corre las dimensiones de los manifiestos, el hecho factManifiestos y el monitor.",
+        dominios_monitor=DOMINIOS_MONITOR,
     ))
