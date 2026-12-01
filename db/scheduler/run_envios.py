@@ -14,6 +14,9 @@ Despues corre el puente envio <-> manifiesto (factEnvioManifiesto, ENVU0012, mig
 envio, por eso va despues de envios. Es un grupo aparte: si envios falla, el puente corre igual
 y las EnvioKey que falten se rellenan en la corrida siguiente.
 
+Al final corren los envios de materia prima (factEnvioMateriaPrima, ENVU0008B, migraciones
+279-282), con el mismo esquema: tabla completa, MERGE con HashDiff que nunca borra, grupo aparte.
+
 Si dimVehiculo falla, envios corre igual (las llaves que queden NULL se rellenan en la
 corrida siguiente). La logica comun esta en hecho_programado.py.
 
@@ -44,11 +47,12 @@ TIMEOUT_PASO_RECONCILIAR = 3600
 DIMENSIONES = ["vehiculo"]
 
 # Prefijos de sus procesos en dbo.EtlProcess (para acotar el monitor).
-PREFIJOS_MONITOR = ["Envios", "EnvioManifiesto", "Vehiculo"]
+PREFIJOS_MONITOR = ["Envios", "EnvioManifiesto", "EnvioMateriaPrima", "Vehiculo"]
 
 
 if __name__ == "__main__":
     raise SystemExit(hecho_programado.main(
-        "envios", ["envios", "envio_manifiesto"], DIMENSIONES, PREFIJOS_MONITOR, TIMEOUT_PASO_DEFECTO,
-        TIMEOUT_PASO_RECONCILIAR, "Corre dimVehiculo, el hecho de envios, el puente envio-manifiesto y el monitor.",
+        "envios", ["envios", "envio_manifiesto", "envio_materia_prima"], DIMENSIONES, PREFIJOS_MONITOR,
+        TIMEOUT_PASO_DEFECTO, TIMEOUT_PASO_RECONCILIAR,
+        "Corre dimVehiculo, el hecho de envios, el puente envio-manifiesto, los envios de materia prima y el monitor.",
     ))

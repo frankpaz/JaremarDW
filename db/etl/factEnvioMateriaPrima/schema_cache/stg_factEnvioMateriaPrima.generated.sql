@@ -1,0 +1,27 @@
+IF NOT EXISTS (
+    SELECT 1 FROM sys.tables t JOIN sys.schemas s ON t.schema_id = s.schema_id
+    WHERE s.name = 'stg' AND t.name = 'factEnvioMateriaPrima'
+)
+BEGIN
+    CREATE TABLE stg.factEnvioMateriaPrima (
+    [ENVIOC] DECIMAL(8,0) NULL,
+    [ENVPLA] NVARCHAR(10) NULL,
+    [ECMCARR] NVARCHAR(6) NULL,
+    [ENUMOT] DECIMAL(5,0) NULL,
+    [ENMOTO] NVARCHAR(50) NULL,
+    [ENRUTA] DECIMAL(5,0) NULL,
+    [ENDESR] NVARCHAR(40) NULL,
+    [ENORDEN] DECIMAL(8,0) NULL,
+    [ENPROV] DECIMAL(8,0) NULL,
+    [ENPROD] NVARCHAR(35) NULL,
+    [ENTIKE] DECIMAL(10,0) NULL,
+    [ENPEST] DECIMAL(9,3) NULL,
+    [ENPESB] DECIMAL(9,3) NULL,
+    [ENPESN] DECIMAL(9,3) NULL,
+    [ENUSER] NVARCHAR(10) NULL,
+    [ENWRKS] NVARCHAR(10) NULL,
+    [ECISTER] NVARCHAR(10) NULL,
+    [FechaCargaStg] DATETIME2(7) NOT NULL CONSTRAINT DF_factEnvioMateriaPrima_FechaCargaStg DEFAULT (SYSDATETIME()),
+    [RunId] INT NULL
+    );
+END

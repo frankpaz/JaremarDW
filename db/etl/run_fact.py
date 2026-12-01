@@ -9,6 +9,7 @@ Uso:
     python db/etl/run_fact.py compras  [--env-file .env.prod]
     python db/etl/run_fact.py envios   [--env-file .env.prod]     # por huella: trae solo los dias que no cuadran (--reconciliar compara todos)
     python db/etl/run_fact.py envio_manifiesto [--env-file .env.prod]  # puente envio <-> manifiesto (ENVU0012): tabla completa, MERGE
+    python db/etl/run_fact.py envio_materia_prima [--env-file .env.prod]  # envios de materia prima (ENVU0008B): tabla completa, MERGE
     python db/etl/run_fact.py guias    [--env-file .env.prod]     # guias de remision: ventana de 30 dias por fecha de registro
     python db/etl/run_fact.py manifiestos [--env-file .env.prod]  # manifiestos (UNDIS002): ventana de 30 dias por fecha de la orden
     python db/etl/run_fact.py bascula  [--env-file .env.prod]     # boletas de bascula (BASMASTNN): ventana de 30 dias + abiertas, MERGE
@@ -53,6 +54,13 @@ FLUJOS = {
         ("factEnvioManifiesto/extract_fact_envio_manifiesto.py", False),
         ("factEnvioManifiesto/load_silver_fact_envio_manifiesto.py", False),
         ("factEnvioManifiesto/load_gold_fact_envio_manifiesto.py", True),
+    ],
+    # Envios de materia prima (ENVU0008B, migraciones 279-282): una fila por envio; el extract trae la
+    # tabla completa y silver compara todo con HashDiff (nunca borra); --reconciliar = gold recorre todo [int].
+    "envio_materia_prima": [
+        ("factEnvioMateriaPrima/extract_fact_envio_materia_prima.py", False),
+        ("factEnvioMateriaPrima/load_silver_fact_envio_materia_prima.py", False),
+        ("factEnvioMateriaPrima/load_gold_fact_envio_materia_prima.py", True),
     ],
     # Reemplazo por ventana de fecha de registro (el origen no tiene llave unica); --reconciliar = desde 2025.
     "guias": [
