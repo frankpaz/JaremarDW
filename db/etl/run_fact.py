@@ -8,6 +8,7 @@ Uso:
     python db/etl/run_fact.py ventas   [--env-file .env.prod]     # por huella: trae solo los dias de factura que no cuadran
     python db/etl/run_fact.py compras  [--env-file .env.prod]
     python db/etl/run_fact.py envios   [--env-file .env.prod]     # por huella: trae solo los dias que no cuadran (--reconciliar compara todos)
+    python db/etl/run_fact.py envio_manifiesto [--env-file .env.prod]  # puente envio <-> manifiesto (ENVU0012): tabla completa, MERGE
     python db/etl/run_fact.py guias    [--env-file .env.prod]     # guias de remision: ventana de 30 dias por fecha de registro
     python db/etl/run_fact.py manifiestos [--env-file .env.prod]  # manifiestos (UNDIS002): ventana de 30 dias por fecha de la orden
     python db/etl/run_fact.py bascula  [--env-file .env.prod]     # boletas de bascula (BASMASTNN): ventana de 30 dias + abiertas, MERGE
@@ -45,6 +46,13 @@ FLUJOS = {
         ("factEnvios/extract_fact_envios.py", True),
         ("factEnvios/load_silver_fact_envios.py", False),
         ("factEnvios/load_gold_fact_envios.py", True),
+    ],
+    # Puente envio <-> consolidacion de manifiestos (ENVU0012, migraciones 275-278): el extract trae la
+    # tabla completa y silver compara todo (nunca borra); --reconciliar = gold recorre todo [int].
+    "envio_manifiesto": [
+        ("factEnvioManifiesto/extract_fact_envio_manifiesto.py", False),
+        ("factEnvioManifiesto/load_silver_fact_envio_manifiesto.py", False),
+        ("factEnvioManifiesto/load_gold_fact_envio_manifiesto.py", True),
     ],
     # Reemplazo por ventana de fecha de registro (el origen no tiene llave unica); --reconciliar = desde 2025.
     "guias": [

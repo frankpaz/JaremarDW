@@ -9,6 +9,11 @@ recorre todo [int]. registrar_tareas_envios.ps1 programa la normal a las 15:00 y
 todos los dias a las 07:00, que es la que detecta correcciones de fechas viejas. El gold
 rellena en cada corrida las VehiculoKey que la dimension resuelva despues (migracion 186).
 
+Despues corre el puente envio <-> manifiesto (factEnvioManifiesto, ENVU0012, migraciones
+275-278): trae la tabla completa en cada corrida, nunca borra y su gold toma la EnvioKey del
+envio, por eso va despues de envios. Es un grupo aparte: si envios falla, el puente corre igual
+y las EnvioKey que falten se rellenan en la corrida siguiente.
+
 Si dimVehiculo falla, envios corre igual (las llaves que queden NULL se rellenan en la
 corrida siguiente). La logica comun esta en hecho_programado.py.
 
@@ -39,11 +44,11 @@ TIMEOUT_PASO_RECONCILIAR = 3600
 DIMENSIONES = ["vehiculo"]
 
 # Prefijos de sus procesos en dbo.EtlProcess (para acotar el monitor).
-PREFIJOS_MONITOR = ["Envios", "Vehiculo"]
+PREFIJOS_MONITOR = ["Envios", "EnvioManifiesto", "Vehiculo"]
 
 
 if __name__ == "__main__":
     raise SystemExit(hecho_programado.main(
-        "envios", "envios", DIMENSIONES, PREFIJOS_MONITOR, TIMEOUT_PASO_DEFECTO, TIMEOUT_PASO_RECONCILIAR,
-        "Corre dimVehiculo y el hecho de envios, y el monitor.",
+        "envios", ["envios", "envio_manifiesto"], DIMENSIONES, PREFIJOS_MONITOR, TIMEOUT_PASO_DEFECTO,
+        TIMEOUT_PASO_RECONCILIAR, "Corre dimVehiculo, el hecho de envios, el puente envio-manifiesto y el monitor.",
     ))

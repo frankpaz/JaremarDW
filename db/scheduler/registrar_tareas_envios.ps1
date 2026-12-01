@@ -4,11 +4,11 @@
 
 .DESCRIPTION
   Crea tres tareas:
-    JaremarDW-Envios            corre db\scheduler\run_envios.py (dimVehiculo + hecho de envios + monitor) a
+    JaremarDW-Envios            corre db\scheduler\run_envios.py (dimVehiculo + envios + puente envio-manifiesto + monitor) a
                                 las horas de -Horas (default 15:00): compara solo los dias recientes.
     JaremarDW-Envios-Reconciliar  corre run_envios.py --reconciliar todos los dias a -HoraReconciliar
                                 (default 07:00): compara TODOS los dias contra el AS400 (menos de 1 min).
-    JaremarDW-Envios-Vigilante  corre db\monitor_etl.py acotado a envios y dimVehiculo a las horas de
+    JaremarDW-Envios-Vigilante  corre db\monitor_etl.py acotado a envios, el puente envio-manifiesto y dimVehiculo a las horas de
                                 -HorasVigilante (default 09:00 y 17:00), para avisar si una corrida no se hizo,
                                 fallo o se colgo (alerta SIN_EXITO a -HorasSinExitoVigilante, default 6 h).
 
@@ -63,7 +63,7 @@ $ErrorActionPreference = 'Stop'
 $NombreDiaria = 'JaremarDW-Envios'
 $NombreReconciliar = 'JaremarDW-Envios-Reconciliar'
 $NombreVigilante = 'JaremarDW-Envios-Vigilante'
-$Prefijos = 'Envios Vehiculo'
+$Prefijos = 'Envios EnvioManifiesto Vehiculo'
 
 if ($Desinstalar) {
     foreach ($n in $NombreDiaria, $NombreReconciliar, $NombreVigilante) {
@@ -133,9 +133,9 @@ function Nueva-Tarea([string]$nombre, [string]$argumentos, $disparadores, [strin
 # La diaria tarda ~1 min: limite de 30 min. La reconciliacion conserva 2 h, el
 # vencimiento del bloqueo logs\run_envios.lock.
 Nueva-Tarea $NombreDiaria $argDiaria $dispDiaria ($Horas -join ', ') 30 `
-    'JaremarDW: dimVehiculo + envios (dias recientes, por huella) y monitor (db\scheduler\run_envios.py).'
+    'JaremarDW: dimVehiculo + envios (dias recientes, por huella) + puente envio-manifiesto y monitor (db\scheduler\run_envios.py).'
 Nueva-Tarea $NombreReconciliar $argReconciliar $dispReconciliar "diaria $HoraReconciliar" 120 `
-    'JaremarDW: dimVehiculo + envios comparando todos los dias contra el AS400 (run_envios.py --reconciliar).'
+    'JaremarDW: dimVehiculo + envios comparando todos los dias contra el AS400 + puente envio-manifiesto (run_envios.py --reconciliar).'
 Nueva-Tarea $NombreVigilante $argVigilante $dispVigilante ($HorasVigilante -join ', ') 15 `
     "JaremarDW: vigilante de envios; avisa si no hay corridas exitosas en $HorasSinExitoVigilante h."
 
