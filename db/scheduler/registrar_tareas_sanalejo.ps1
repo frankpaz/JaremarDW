@@ -5,7 +5,7 @@
 .DESCRIPTION
   Crea tres tareas:
     JaremarDW-SanAlejo             corre db\scheduler\run_sanalejo.py (6 catalogos + los 3 hechos SanAlejo
-                                   incrementales + monitor) a las horas de -Horas (default 08:00 y 16:00).
+                                   incrementales + monitor) a las horas de -Horas (default 08:30 y 16:00).
     JaremarDW-SanAlejo-Reconciliar corre run_sanalejo.py --reconciliar (todo desde 2025) el -DiaReconciliar a la
                                    -HoraReconciliar (default domingo 06:30).
     JaremarDW-SanAlejo-Vigilante   corre db\monitor_etl.py acotado al dominio SanAlejo a las horas de
@@ -21,7 +21,7 @@
   corrida pasa a 10-18 h. Si cambias -Horas o -HoraReconciliar, ajusta -HorasVigilante y el umbral.
 
   El dia de la reconciliacion se omiten las horas diarias que caen dentro de las 6 h siguientes a ella
-  (con los defaults, el domingo no corre la de 08:00; la de 16:00 si). Ambas tareas comparten el bloqueo
+  (con los defaults, el domingo no corre la de 08:30; la de 16:00 si). Ambas tareas comparten el bloqueo
   logs\run_sanalejo.lock, asi que nunca se solapan.
 
   Requisitos en el equipo: Python 3 con pyodbc, ODBC Driver for SQL Server, acceso de red a la base y al
@@ -52,7 +52,7 @@ param(
     [string]$RutaRepo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
     [string]$Python = '',
     [string]$EnvFile = '.env.prod',
-    [string[]]$Horas = @('08:00', '16:00'),
+    [string[]]$Horas = @('08:30', '16:00'),
     [System.DayOfWeek]$DiaReconciliar = [System.DayOfWeek]::Sunday,
     [string]$HoraReconciliar = '06:30',
     [string[]]$HorasVigilante = @('10:00', '18:00'),

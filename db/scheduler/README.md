@@ -52,7 +52,7 @@ El monitor (`db/monitor_etl.py`) es de uso general y se queda en `db/`.
 | Bascula diaria | 07:30 (excepto domingo) y 15:30 | `python db/scheduler/run_bascula.py --env-file .env.prod` |
 | Bascula reconciliacion | domingo 06:00 | `python db/scheduler/run_bascula.py --env-file .env.prod --reconciliar` |
 | Bascula vigilante | 09:30, 17:30 | `python db/monitor_etl.py --env-file .env.prod --dominios Basculas --horas-sin-exito 6 --sin-repetir-horas 12` |
-| SanAlejo diaria | 08:00 (excepto domingo) y 16:00 | `python db/scheduler/run_sanalejo.py --env-file .env.prod` |
+| SanAlejo diaria | 08:30 (excepto domingo) y 16:00 | `python db/scheduler/run_sanalejo.py --env-file .env.prod` |
 | SanAlejo reconciliacion | domingo 06:30 | `python db/scheduler/run_sanalejo.py --env-file .env.prod --reconciliar` |
 | SanAlejo vigilante | 10:00, 18:00 | `python db/monitor_etl.py --env-file .env.prod --procesos SanAlejo --horas-sin-exito 6 --sin-repetir-horas 12` |
 | Resumen diario por correo (todos los dominios) | 08:30 | `python db/reporte_diario.py --env-file .env.prod` |
