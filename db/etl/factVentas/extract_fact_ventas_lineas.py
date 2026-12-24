@@ -30,8 +30,17 @@ Empresas excluidas (63, 65, 67, 69) por pedido del usuario (2026-09-22). Se extr
 lotes (fetchmany): el driver ODBC del AS400 puede morir a mitad de una extraccion grande sin
 excepcion capturable.
 
+Respaldos mensuales (--respaldo MMAA, solo a mano desde la consola): lee COMIRARLX.SIL<MMAA> y
+COMIRARLX.SIH<MMAA> (ej. 0126 = enero 2026; las variantes con sufijo ES/NR/AN no se usan) para
+completar en [int]/dw los dias que el AS400 ya purgo. Compara solo los dias de ese mes y solo trae
+dias anteriores al horizonte que no existen en [int] (los que ya estan se cargaron del AS400 vivo
+despues del respaldo y son mas recientes; los recientes los mantiene la carga normal). Despues
+se corren encabezados (con el mismo --respaldo), silver y gold como siempre. Validado 2026-11-26:
+los respaldos sin sufijo cuadran dia por dia con dw.factVentas.
+
 Uso:
     python db/etl/factVentas/extract_fact_ventas_lineas.py [--env-file .env] [--reconciliar]
+    python db/etl/factVentas/extract_fact_ventas_lineas.py --respaldo 0126 [--env-file .env.prod]
 """
 import argparse
 import datetime
@@ -166,10 +175,11 @@ def registrar_error_fila(jrm_cur, run_id, llave_negocio, payload, mensaje_error)
 
 # --- Introspección del origen y auto-provisión de stg -----------------------
 
-def obtener_columnas_origen(as400_cur: pyodbc.Cursor) -> list:
+def obtener_columnas_origen(as400_cur: pyodbc.Cursor, esquema: str = AS400_ESQUEMA_ORIGEN,
+                            tabla: str = AS400_TABLA_ORIGEN) -> list:
     deseadas = {c.upper() for c in COLUMNAS_DESEADAS}
     encontradas = {}
-    for row in as400_cur.columns(table=AS400_TABLA_ORIGEN, schema=AS400_ESQUEMA_ORIGEN):
+    for row in as400_cur.columns(table=tabla, schema=esquema):
         if row.column_name.upper() in deseadas:
             encontradas[row.column_name.upper()] = {
                 "nombre": row.column_name,
@@ -180,7 +190,7 @@ def obtener_columnas_origen(as400_cur: pyodbc.Cursor) -> list:
     faltantes = deseadas - encontradas.keys()
     if faltantes:
         raise RuntimeError(
-            f"Estas columnas no existen en {AS400_ESQUEMA_ORIGEN}.{AS400_TABLA_ORIGEN}: {sorted(faltantes)}"
+            f"Estas columnas no existen en {esquema}.{tabla}: {sorted(faltantes)}"
         )
 
     return [encontradas[c.upper()] for c in COLUMNAS_DESEADAS]
@@ -225,10 +235,9 @@ END
 
 # --- Huella y comparacion por periodo ---------------------------------------
 
-def tablas_origen() -> str:
+def tablas_origen(sil: str = f"{AS400_ESQUEMA_ORIGEN}.{AS400_TABLA_ORIGEN}",
+                  sih: str = f"{enc.AS400_ESQUEMA_ORIGEN}.{enc.AS400_TABLA_ORIGEN}") -> str:
     """SIL con su encabezado exacto (la huella de la linea incluye datos del encabezado)."""
-    sil = f"{AS400_ESQUEMA_ORIGEN}.{AS400_TABLA_ORIGEN}"
-    sih = f"{enc.AS400_ESQUEMA_ORIGEN}.{enc.AS400_TABLA_ORIGEN}"
     return (f'{sil} l JOIN {sih} h ON h."{enc.FILTRO_COLUMNA}" = \'{enc.FILTRO_VALOR}\' '
             f'AND h."SICOMP" = l."ILCOMP" AND h."IHDPFX" = l."ILDPFX" AND h."IHDOCN" = l."ILDOCN" '
             f'AND h."IHDYR" = l."ILDYR" AND h."IHDTYP" = l."ILDTYP" AND h."SIINVD" = l."ILDATE"')
@@ -245,22 +254,36 @@ def columnas_huella(columnas: list, columnas_enc: list) -> list:
             + [{**c, "alias": "h."} for c in columnas_enc])
 
 
-def periodos_a_extraer(jrm_cur, as400_cur, expr: str, desde, horizonte: int) -> tuple:
+def periodos_a_extraer(jrm_cur, as400_cur, expr: str, desde, horizonte: int,
+                       hasta=None, tablas: str = None) -> tuple:
     """Compara por dia de factura el AS400 contra [int].
 
     Devuelve (dias comparados, dias distintos a traer, dias purgados en el AS400 que se conservan).
+    Con `hasta` (respaldo mensual) solo trae dias que estan en el respaldo, son anteriores al horizonte
+    y NO existen en [int]: un dia que ya esta en [int] se cargo del AS400 vivo despues del respaldo y es
+    mas reciente; traerlo del respaldo pisaria correcciones posteriores (paso con mayo 2026, 123 lineas).
     """
     filtro, params = filtro_origen(), []
-    filtro_local, params_local = "1 = 1", []
+    filtros_local, params_local = [], []
     if desde is not None:
         filtro += f' AND l."{COLUMNA_PERIODO}" >= ?'
         params.append(desde)
-        filtro_local, params_local = "PeriodoOrigen >= ?", [desde]
-    origen = huella_as400.checksum_as400(as400_cur, tablas_origen(), COLUMNA_PERIODO, filtro, params, expr)
+        filtros_local.append("PeriodoOrigen >= ?")
+        params_local.append(desde)
+    if hasta is not None:
+        filtro += f' AND l."{COLUMNA_PERIODO}" <= ?'
+        params.append(hasta)
+        filtros_local.append("PeriodoOrigen <= ?")
+        params_local.append(hasta)
+    filtro_local = " AND ".join(filtros_local) or "1 = 1"
+    origen = huella_as400.checksum_as400(as400_cur, tablas or tablas_origen(), COLUMNA_PERIODO,
+                                         filtro, params, expr)
     local = huella_as400.checksum_local(jrm_cur, INT_TABLA, "PeriodoOrigen", filtro_local, params_local)
     distintos = huella_as400.periodos_distintos(origen, local)
     purgados = [p for p in distintos if p not in origen and p < horizonte]
     a_traer = [p for p in distintos if p not in purgados]
+    if hasta is not None:
+        a_traer = [p for p in a_traer if p in origen and p < horizonte and p not in local]
     return len(origen.keys() | local.keys()), a_traer, purgados
 
 
@@ -300,7 +323,8 @@ def cargar_lote(jrm_conn, jrm_cur, insert_sql: str, nombres_cols: list, llave_id
     return insertadas, rechazadas
 
 
-def extraer_y_cargar(jrm_conn, jrm_cur, as400_cur, columnas: list, expr: str, periodos: list, run_id: int) -> tuple:
+def extraer_y_cargar(jrm_conn, jrm_cur, as400_cur, columnas: list, expr: str, periodos: list, run_id: int,
+                     tablas: str = None) -> tuple:
     """Lineas (con su huella) de los dias indicados, en lotes (fetchmany)."""
     nombres_cols = [c["nombre"] for c in columnas] + ["HUELLA"]
     llave_idx = nombres_cols.index("ILDOCN")
@@ -310,7 +334,7 @@ def extraer_y_cargar(jrm_conn, jrm_cur, as400_cur, columnas: list, expr: str, pe
 
     # DB2 for i no soporta corchetes para identificadores -- se usan comillas dobles.
     nombres = ", ".join(f'l."{c["nombre"]}"' for c in columnas)
-    base = f'SELECT {nombres}, {expr} AS "HUELLA" FROM {tablas_origen()} WHERE {filtro_origen()}'
+    base = f'SELECT {nombres}, {expr} AS "HUELLA" FROM {tablas or tablas_origen()} WHERE {filtro_origen()}'
 
     total_leidas = total_insertadas = total_rechazadas = 0
     for bloque in huella_as400.en_bloques(periodos):
@@ -334,7 +358,12 @@ def main() -> int:
     parser.add_argument("--env-file", default=str(ROOT / ".env"))
     parser.add_argument("--reconciliar", action="store_true",
                         help="Compara todos los dias de factura, no solo los recientes.")
+    parser.add_argument("--respaldo", type=enc.validar_respaldo, metavar="MMAA",
+                        help=f"Lee el respaldo mensual {enc.ESQUEMA_RESPALDO}.SIL<MMAA> (ej. 0126) en vez de "
+                             f"{AS400_ESQUEMA_ORIGEN}.SIL; solo a mano, para completar dias purgados.")
     args = parser.parse_args()
+    if args.respaldo and args.reconciliar:
+        parser.error("--respaldo y --reconciliar no se combinan.")
 
     env = load_env(Path(args.env_file))
 
@@ -359,9 +388,13 @@ def main() -> int:
 
     try:
         as400_cur = as400_conn.cursor()
-        columnas = obtener_columnas_origen(as400_cur)
-        columnas_enc = enc.obtener_columnas_origen(as400_cur, enc.COLUMNAS_DATOS)
-        print(f"Columnas detectadas en {AS400_ESQUEMA_ORIGEN}.{AS400_TABLA_ORIGEN}: {len(columnas)} "
+        esquema, tabla_l, tabla_h = AS400_ESQUEMA_ORIGEN, AS400_TABLA_ORIGEN, enc.AS400_TABLA_ORIGEN
+        if args.respaldo:
+            esquema, tabla_l, tabla_h = enc.ESQUEMA_RESPALDO, f"SIL{args.respaldo}", f"SIH{args.respaldo}"
+        tablas = tablas_origen(f"{esquema}.{tabla_l}", f"{esquema}.{tabla_h}")
+        columnas = obtener_columnas_origen(as400_cur, esquema, tabla_l)
+        columnas_enc = enc.obtener_columnas_origen(as400_cur, enc.COLUMNAS_DATOS, esquema, tabla_h)
+        print(f"Columnas detectadas en {esquema}.{tabla_l}: {len(columnas)} "
               f"(+ {len(columnas_enc)} del encabezado en la huella)")
         expr = huella_as400.expresion_huella(columnas_huella(columnas, columnas_enc))
 
@@ -370,12 +403,18 @@ def main() -> int:
         jrm_conn.commit()
 
         hoy = datetime.date.today()
-        desde = None
-        if not args.reconciliar:
+        desde = hasta = None
+        if args.respaldo:
+            desde, hasta = enc.rango_respaldo(args.respaldo)
+        elif not args.reconciliar:
             desde = int((hoy - datetime.timedelta(days=DIAS_RECIENTES)).strftime("%Y%m%d"))
         horizonte = int((hoy - datetime.timedelta(days=DIAS_HORIZONTE_BAJAS)).strftime("%Y%m%d"))
-        comparados, periodos, purgados = periodos_a_extraer(jrm_cur, as400_cur, expr, desde, horizonte)
-        alcance = "todos los dias" if desde is None else f"dias desde {desde}"
+        comparados, periodos, purgados = periodos_a_extraer(jrm_cur, as400_cur, expr, desde, horizonte,
+                                                            hasta, tablas)
+        if args.respaldo:
+            alcance = f"respaldo {esquema}.{tabla_l}, dias {desde} a {hasta}, solo anteriores a {horizonte}"
+        else:
+            alcance = "todos los dias" if desde is None else f"dias desde {desde}"
         print(f"Comparacion ({alcance}): {comparados} dias, {len(periodos)} no cuadran")
         if purgados:
             print(f"Dias purgados en el AS400 (solo en [int], anteriores a {horizonte}; se conservan): "
@@ -383,7 +422,7 @@ def main() -> int:
         registrar_periodos(jrm_conn, jrm_cur, periodos, run_id)
 
         filas_leidas, insertadas, rechazadas = extraer_y_cargar(
-            jrm_conn, jrm_cur, as400_cur, columnas, expr, periodos, run_id
+            jrm_conn, jrm_cur, as400_cur, columnas, expr, periodos, run_id, tablas
         )
         print(f"Total leidas: {filas_leidas} / Insertadas: {insertadas} / Rechazadas: {rechazadas}")
 

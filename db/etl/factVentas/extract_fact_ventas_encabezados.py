@@ -18,11 +18,17 @@ todas las lineas.
 Los cambios de un encabezado se detectan por la huella de sus lineas, que incluye las columnas
 de COLUMNAS_DATOS (ver extract_fact_ventas_lineas.py).
 
+Respaldos mensuales (--respaldo MMAA, solo a mano desde la consola): lee COMIRARLX.SIH<MMAA>; debe
+ser el mismo MMAA con el que se corrio el extract de lineas (si a algun dia con lineas en stg le
+faltan encabezados, aborta).
+
 Uso:
     python db/etl/factVentas/extract_fact_ventas_encabezados.py [--env-file .env] [--reconciliar]
+    python db/etl/factVentas/extract_fact_ventas_encabezados.py --respaldo 0126 [--env-file .env.prod]
     (--reconciliar se acepta por compatibilidad con run_fact.py; los dias los decide el extract de lineas)
 """
 import argparse
+import calendar
 import json
 import sys
 from pathlib import Path
@@ -45,6 +51,8 @@ COLUMNA_PERIODO = "SIINVD"
 STG_ESQUEMA = "stg"
 STG_TABLA = "factVentasEncabezados"
 STG_PERIODOS = "stg.factVentas_Periodos"
+STG_LINEAS = "stg.factVentasLineas"
+ESQUEMA_RESPALDO = "COMIRARLX"
 TAMANO_LOTE = 10000
 
 # Datos del encabezado que viajan a cada linea (y forman parte de la huella de la linea).
@@ -89,6 +97,22 @@ def connect_as400(env: dict) -> pyodbc.Connection:
         f"UID={env['AS400_USER']};PWD={env['AS400_PASSWORD']};"
     )
     return pyodbc.connect(conn_str, timeout=30)
+
+
+# --- Respaldos mensuales (COMIRARLX.SIH<MMAA> / SIL<MMAA>) -------------------
+
+def validar_respaldo(valor: str) -> str:
+    """MMAA del respaldo mensual (ej. 0126 = enero 2026)."""
+    if len(valor) != 4 or not valor.isdigit() or not 1 <= int(valor[:2]) <= 12:
+        raise argparse.ArgumentTypeError(f"respaldo invalido '{valor}': se espera MMAA, ej. 0126")
+    return valor
+
+
+def rango_respaldo(mmaa: str) -> tuple:
+    """Primer y ultimo dia (AAAAMMDD) del mes del respaldo."""
+    mes, anio = int(mmaa[:2]), 2000 + int(mmaa[2:])
+    base = anio * 10000 + mes * 100
+    return base + 1, base + calendar.monthrange(anio, mes)[1]
 
 
 # --- Registro / logging en el framework de control -------------------------
@@ -165,12 +189,13 @@ def mapear_tipo_sql_server(type_name: str, column_size: int, decimal_digits) -> 
     return "NVARCHAR(255)"
 
 
-def obtener_columnas_origen(as400_cur: pyodbc.Cursor, nombres: list = None) -> list:
+def obtener_columnas_origen(as400_cur: pyodbc.Cursor, nombres: list = None,
+                            esquema: str = AS400_ESQUEMA_ORIGEN, tabla: str = AS400_TABLA_ORIGEN) -> list:
     """Columnas de SIH (por defecto COLUMNAS_DESEADAS) con su tipo en SQL Server y si son texto."""
     nombres = nombres or COLUMNAS_DESEADAS
     deseadas = {c.upper() for c in nombres}
     encontradas = {}
-    for row in as400_cur.columns(table=AS400_TABLA_ORIGEN, schema=AS400_ESQUEMA_ORIGEN):
+    for row in as400_cur.columns(table=tabla, schema=esquema):
         if row.column_name.upper() in deseadas:
             encontradas[row.column_name.upper()] = {
                 "nombre": row.column_name,
@@ -181,7 +206,7 @@ def obtener_columnas_origen(as400_cur: pyodbc.Cursor, nombres: list = None) -> l
     faltantes = deseadas - encontradas.keys()
     if faltantes:
         raise RuntimeError(
-            f"Estas columnas no existen en {AS400_ESQUEMA_ORIGEN}.{AS400_TABLA_ORIGEN}: {sorted(faltantes)}"
+            f"Estas columnas no existen en {esquema}.{tabla}: {sorted(faltantes)}"
         )
 
     return [encontradas[c.upper()] for c in nombres]
@@ -256,12 +281,27 @@ def periodos_registrados(jrm_cur) -> list:
     return [int(r[0]) for r in jrm_cur.fetchall()]
 
 
+def verificar_encabezados_completos(jrm_cur) -> None:
+    """Cada dia con lineas en stg debe traer encabezados (ej. lineas y encabezados de respaldos distintos)."""
+    jrm_cur.execute(
+        f"""
+        SELECT DISTINCT l.ILDATE FROM {STG_LINEAS} l
+        WHERE NOT EXISTS (SELECT 1 FROM {STG_ESQUEMA}.{STG_TABLA} h WHERE h.SIINVD = l.ILDATE)
+        ORDER BY l.ILDATE
+        """
+    )
+    sin_enc = [int(r[0]) for r in jrm_cur.fetchall()]
+    if sin_enc:
+        raise RuntimeError(f"{len(sin_enc)} dias con lineas en stg no trajeron encabezados ({sin_enc[0]} a "
+                           f"{sin_enc[-1]}); correr lineas y encabezados con el mismo origen (--respaldo).")
+
+
 # --- Extraccion / carga por lotes -------------------------------------------
 
-def consulta_origen(columnas: list) -> str:
+def consulta_origen(columnas: list, tabla: str = f"{AS400_ESQUEMA_ORIGEN}.{AS400_TABLA_ORIGEN}") -> str:
     # DB2 for i no soporta corchetes para identificadores -- se usan comillas dobles.
     nombres = ", ".join(f'"{c["nombre"]}"' for c in columnas)
-    return (f"SELECT {nombres} FROM {AS400_ESQUEMA_ORIGEN}.{AS400_TABLA_ORIGEN} "
+    return (f"SELECT {nombres} FROM {tabla} "
             f"WHERE \"{FILTRO_COLUMNA}\" = '{FILTRO_VALOR}'")
 
 
@@ -290,7 +330,8 @@ def cargar_lote(jrm_conn, jrm_cur, insert_sql: str, nombres_cols: list, llave_id
     return insertadas, rechazadas
 
 
-def extraer_y_cargar(jrm_conn, jrm_cur, as400_cur, columnas: list, periodos: list, run_id: int) -> tuple:
+def extraer_y_cargar(jrm_conn, jrm_cur, as400_cur, columnas: list, periodos: list, run_id: int,
+                     tabla: str = f"{AS400_ESQUEMA_ORIGEN}.{AS400_TABLA_ORIGEN}") -> tuple:
     """Encabezados de los dias de factura indicados, en lotes (fetchmany)."""
     nombres_cols = [c["nombre"] for c in columnas]
     llave_idx = nombres_cols.index("IHDOCN")
@@ -298,7 +339,7 @@ def extraer_y_cargar(jrm_conn, jrm_cur, as400_cur, columnas: list, periodos: lis
     placeholders = ", ".join(["?"] * (len(nombres_cols) + 1))
     insert_sql = f"INSERT INTO {STG_ESQUEMA}.{STG_TABLA} ({col_list_sql}) VALUES ({placeholders})"
 
-    base = consulta_origen(columnas)
+    base = consulta_origen(columnas, tabla)
     total_leidas = total_insertadas = total_rechazadas = 0
     for bloque in huella_as400.en_bloques(periodos):
         marcas = ", ".join(["?"] * len(bloque))
@@ -321,6 +362,8 @@ def main() -> int:
     parser.add_argument("--env-file", default=str(ROOT / ".env"))
     parser.add_argument("--reconciliar", action="store_true",
                         help="Sin efecto: los dias a traer los decide el extract de lineas.")
+    parser.add_argument("--respaldo", type=validar_respaldo, metavar="MMAA",
+                        help=f"Lee {ESQUEMA_RESPALDO}.SIH<MMAA> (ej. 0126); el mismo MMAA que el extract de lineas.")
     args = parser.parse_args()
 
     env = load_env(Path(args.env_file))
@@ -347,8 +390,11 @@ def main() -> int:
     try:
         verificar_extract_lineas(jrm_cur)
         as400_cur = as400_conn.cursor()
-        columnas = obtener_columnas_origen(as400_cur)
-        print(f"Columnas detectadas en {AS400_ESQUEMA_ORIGEN}.{AS400_TABLA_ORIGEN}: {len(columnas)}")
+        esquema, tabla = AS400_ESQUEMA_ORIGEN, AS400_TABLA_ORIGEN
+        if args.respaldo:
+            esquema, tabla = ESQUEMA_RESPALDO, f"SIH{args.respaldo}"
+        columnas = obtener_columnas_origen(as400_cur, None, esquema, tabla)
+        print(f"Columnas detectadas en {esquema}.{tabla}: {len(columnas)}")
 
         asegurar_tabla_stg(jrm_cur, columnas)
         jrm_cur.execute(f"TRUNCATE TABLE {STG_ESQUEMA}.{STG_TABLA}")
@@ -356,8 +402,10 @@ def main() -> int:
 
         periodos = periodos_registrados(jrm_cur)
         print(f"Dias de factura a traer (los que no cuadraron en las lineas): {len(periodos)}")
-        filas_leidas, insertadas, rechazadas = extraer_y_cargar(jrm_conn, jrm_cur, as400_cur, columnas, periodos, run_id)
+        filas_leidas, insertadas, rechazadas = extraer_y_cargar(jrm_conn, jrm_cur, as400_cur, columnas, periodos,
+                                                                 run_id, f"{esquema}.{tabla}")
         print(f"Total leidas: {filas_leidas} / Insertadas: {insertadas} / Rechazadas: {rechazadas}")
+        verificar_encabezados_completos(jrm_cur)
 
         finalizar_run(
             jrm_cur, run_id, "EXITO" if rechazadas == 0 else "ADVERTENCIA",
