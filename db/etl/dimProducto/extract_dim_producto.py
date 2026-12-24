@@ -32,6 +32,8 @@ STG_TABLA = "dimProducto"
 # Columnas confirmadas por el equipo de datos (query real que ya usan)
 COLUMNAS_DESEADAS = [
     "IID", "IPROD", "IDESC", "ICLAS", "IUMS", "IUMP", "ILDTE", "IMMNDT", "IMMNTM",
+    "IITYP",  # tipo de item (R/A = repuestos); descripciones en ref.TipoItem
+    "IDSCE",  # texto libre; en repuestos suele decir el equipo donde se usa
 ]
 
 
